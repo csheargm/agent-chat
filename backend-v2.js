@@ -9405,6 +9405,12 @@ app.post('/api/team-build', async (req, res) => {
   const msg = (from, to, type, summary) => {
     try { dispatchInternalDirectMessage({ from, to, type, priority: 'normal', summary }); }
     catch (e) { console.warn('[team-build] msg:', e?.message); }
+    // Also record it on the task so the live conversation shows in the task detail and
+    // bumps updated_at (floats the task to the top of the "Recent activity" sort).
+    if (task) {
+      try { const t = taskStore.addComment(task.id, { author: from, text: summary }); broadcastSSE('task_updated', t); }
+      catch (e) { console.warn('[team-build] comment:', e?.message); }
+    }
   };
   const tx = (status) => {
     if (!task) return;
