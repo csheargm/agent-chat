@@ -24,6 +24,7 @@ import os from 'os';
 
 import { BLOCK_PATTERNS as LOCAL_BLOCK_PATTERNS, BLOCK_TIER_HARD, BLOCK_TIER_SOFT, BLOCK_TIER_TRANSIENT } from './lib/blocked-patterns.js';
 import { createTaskGraphStore } from './lib/task-graph.js';
+import { runTeamBuild } from './lib/team-build.js';
 import { createTaskStore } from './lib/task-store.js';
 import { createSupervisorSnapshotStore } from './lib/supervisor-snapshot-store.js';
 import { createSupervisorActionEngine } from './lib/supervisor-action-engine.js';
@@ -9389,6 +9390,18 @@ app.post('/api/task-graphs', requireBearer, (req, res) => {
     return res.json({ ok: true, graph });
   } catch (error) {
     return respondTaskGraphError(res, error, 'failed to create task graph');
+  }
+});
+
+// Fast in-process multi-agent team build (coder -> reviewer -> revise via the LLM client).
+// Lets a caller stay thin glue: POST { intent, target_dir, language, acceptance, model } -> { files, notes, review, rounds }.
+app.post('/api/team-build', async (req, res) => {
+  try {
+    const out = await runTeamBuild(req.body || {}, { log: (m) => console.log('[team-build]', m) });
+    return res.json({ ok: true, ...out });
+  } catch (error) {
+    console.error('[team-build] failed:', error?.message || error);
+    return res.status(500).json({ ok: false, error: String(error?.message || error) });
   }
 });
 
