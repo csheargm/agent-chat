@@ -9394,13 +9394,60 @@ app.post('/api/task-graphs', requireBearer, (req, res) => {
 });
 
 // Fast in-process multi-agent team build (coder -> reviewer -> revise via the LLM client).
-// Lets a caller stay thin glue: POST { intent, target_dir, language, acceptance, model } -> { files, notes, review, rounds }.
+// Emits LIVE to the dashboard: registers coder/reviewer agents, opens a task, and posts
+// messages between them as the team works (so the swarm is visible on :8084 in real time).
+// Caller stays thin glue: POST { intent, target_dir, language, acceptance, model } -> { files, ... }.
 app.post('/api/team-build', async (req, res) => {
+  const body = req.body || {};
+  const intent = String(body.intent || 'build').slice(0, 120);
+  const CODER = 'openfab-coder', REVIEWER = 'openfab-reviewer';
+  let task = null;
+  const msg = (from, to, type, summary) => {
+    try { dispatchInternalDirectMessage({ from, to, type, priority: 'normal', summary }); }
+    catch (e) { console.warn('[team-build] msg:', e?.message); }
+  };
+  const tx = (status) => {
+    if (!task) return;
+    try { const t = taskStore.transitionTask(task.id, status); broadcastSSE('task_updated', t); }
+    catch (e) { console.warn('[team-build] task tx:', e?.message); }
+  };
   try {
-    const out = await runTeamBuild(req.body || {}, { log: (m) => console.log('[team-build]', m) });
-    return res.json({ ok: true, ...out });
+    // 1) Make the team visible on the dashboard (agents show on the next status poll).
+    for (const [n, role] of [[CODER, 'coder'], [REVIEWER, 'reviewer']]) {
+      try {
+        const { agent } = ensureAgentRecord(n, { type: 'agent', role, online: true, tmux: `team:${n}` });
+        agent.online = true; agent.lastSeen = Date.now(); agent.offlineReason = null; agent.manualDown = false;
+        syncAgentMachine(n, { heartbeatPresent: true, manualDown: false });
+      } catch (e) { console.warn('[team-build] register:', e?.message); }
+    }
+    try { saveAgents(true); } catch {}
+    // 2) Open a task (renders live via task_created SSE).
+    try {
+      task = taskStore.createTask({ title: `OpenFab build: ${intent}`, assignee: CODER, priority: 'p1', created_by: 'openfab' });
+      broadcastSSE('task_created', task);
+    } catch (e) { console.warn('[team-build] task:', e?.message); }
+
+    // 3) Run the team; emit a message at each stage (renders live via the `message` SSE).
+    const onEvent = async (evt) => {
+      switch (evt.type) {
+        case 'coder_start':
+          msg(CODER, REVIEWER, 'inform', `Starting build: ${intent}`); tx('accepted'); tx('in_progress'); break;
+        case 'coder_done':
+          msg(CODER, REVIEWER, 'request', `Drafted ${evt.files} file(s) — please review.`); break;
+        case 'review_done':
+          msg(REVIEWER, CODER, evt.ok ? 'reply' : 'request',
+            evt.ok ? 'Looks good — would pass the acceptance checks. ✅' : `Found ${evt.issues} issue(s) to fix.`); break;
+        case 'revise_done':
+          msg(CODER, REVIEWER, 'inform', 'Applied the review fixes — revised.'); break;
+        case 'done':
+          msg(REVIEWER, CODER, 'inform', `Done — ${evt.files} file(s) in ${evt.rounds} round(s). Handing back to OpenFab to sign.`); tx('done'); break;
+      }
+    };
+    const out = await runTeamBuild(body, { log: (m) => console.log('[team-build]', m), onEvent });
+    return res.json({ ok: true, ...out, task_id: task?.id || null });
   } catch (error) {
     console.error('[team-build] failed:', error?.message || error);
+    msg(REVIEWER, CODER, 'inform', `Build failed: ${String(error?.message || error).slice(0, 120)}`);
     return res.status(500).json({ ok: false, error: String(error?.message || error) });
   }
 });
