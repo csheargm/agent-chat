@@ -9436,8 +9436,13 @@ app.post('/api/team-build', async (req, res) => {
     // 3) Run the team; emit a message at each stage (renders live via the `message` SSE).
     const onEvent = async (evt) => {
       switch (evt.type) {
-        case 'coder_start':
-          msg(CODER, REVIEWER, 'inform', `Starting build: ${intent}`); tx('accepted'); tx('in_progress'); break;
+        case 'coder_start': {
+          const checks = Array.isArray(body.acceptance) && body.acceptance.length
+            ? '\n\nAcceptance contract (from OpenFab — every check must exit 0):\n'
+              + body.acceptance.map((c, i) => `  ${i + 1}. ${c}`).join('\n')
+            : '\n\n(no acceptance checks supplied)';
+          msg(CODER, REVIEWER, 'inform', `Starting build: ${intent}${checks}`); tx('accepted'); tx('in_progress'); break;
+        }
         case 'coder_done':
           msg(CODER, REVIEWER, 'request', `Drafted ${evt.files} file(s) — please review.`); break;
         case 'review_done':
